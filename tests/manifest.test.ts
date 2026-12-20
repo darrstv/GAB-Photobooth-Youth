@@ -10,14 +10,16 @@ import {
   isImagePath,
   isLfsPointerHeader,
   isSuspectLfsSize,
+  LARGE_FILE_BYTES,
   MANIFEST_VERSION,
   parseManifest,
   safeParseManifest,
   shortSha,
+  thumbRelativePath,
   type GalleryManifest,
 } from '../src/contracts/manifest.ts';
 import { createManifestLoader } from '../src/services/github/manifestLoader.ts';
-import type { TreesFetchResult } from '../src/services/github/treesClient.ts';
+import { createTreesClient, mapTreeToManifest, type TreesFetchResult } from '../src/services/github/treesClient.ts';
 
 function validManifest(): GalleryManifest {
   return {
@@ -51,7 +53,29 @@ describe('constants', () => {
   it('pins the frozen values', () => {
     assert.equal(MANIFEST_VERSION, 1);
     assert.deepEqual([...IMAGE_EXTENSIONS], ['.png', '.webp', '.jpg', '.jpeg', '.svg']);
-    assert.deepEqual([...ALLOWED_FOLDERS], ['Frame']);
+    assert.deepEqual([...ALLOWED_FOLDERS], ['Frame', 'Raw']);
+    assert.equal(LARGE_FILE_BYTES, 8_388_608);
+  });
+});
+
+describe('thumbRelativePath', () => {
+  it('maps Frame and Raw names to base-agnostic relative thumb paths', () => {
+    assert.equal(
+      thumbRelativePath('Frame', 'a.png', 'abc1234def56789'),
+      'thumbs/Frame/a.abc1234.webp',
+    );
+    assert.equal(
+      thumbRelativePath('Raw', 'DSCF0001.JPG', '0123456789abcdef'),
+      'thumbs/Raw/DSCF0001.0123456.webp',
+    );
+  });
+
+  it('keeps multi-dot stems and truncates the sha to 7 characters', () => {
+    assert.equal(
+      thumbRelativePath('Frame', 'foo.bar.png', 'abcdefgHIJK'),
+      'thumbs/Frame/foo.bar.abcdefg.webp',
+    );
+    assert.equal(thumbRelativePath('Raw', 'noext', 'zzz'), 'thumbs/Raw/noext.zzz.webp');
   });
 });
 
@@ -265,5 +289,92 @@ describe('manifestLoader thumbUrl preservation', () => {
 
     // getCurrent() exposes the merged snapshot too.
     assert.equal(loader.getCurrent()?.items[0].thumbUrl, 'thumbs/Frame/a.abc1234.webp');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mapTreeToManifest: multi-folder filtering (Frame + Raw only)
+// ---------------------------------------------------------------------------
+
+const MULTI_FOLDER_TREE = {
+  tree: [
+    { path: 'Frame/a.png', type: 'blob', sha: 'aaaaaaa111', size: 4_000_000 },
+    { path: 'Raw/b.jpg', type: 'blob', sha: 'bbbbbbb222', size: 12_000_000 },
+    { path: 'Other/c.png', type: 'blob', sha: 'ccccccc333', size: 100 },
+    { path: 'Frame/nested/d.png', type: 'blob', sha: 'ddddddd444', size: 900 },
+    { path: 'Raw/nested/e.jpg', type: 'blob', sha: 'eeeeeee555', size: 900 },
+  ],
+};
+
+describe('mapTreeToManifest multi-folder', () => {
+  const ctx = {
+    owner: 'darrstv',
+    repo: 'GAB-Photobooth-Youth',
+    branch: 'main',
+    allowedFolders: [...ALLOWED_FOLDERS],
+    generatedAt: '2026-12-21T00:00:00.000Z',
+  };
+
+  it('keeps only direct children of Frame/ and Raw/, sorted Frame first', () => {
+    const manifest = mapTreeToManifest(MULTI_FOLDER_TREE, ctx);
+
+    // `Other/c.png` is outside the allow-list; nested paths have a folder
+    // ("nested") that is not allow-listed — both are dropped.
+    assert.deepEqual(
+      manifest.items.map((i) => i.path),
+      ['Frame/a.png', 'Raw/b.jpg'],
+    );
+    assert.deepEqual([...manifest.source.allowedFolders], ['Frame', 'Raw']);
+    assert.equal(manifest.source.mode, 'github-api');
+  });
+
+  it('gives the Raw item a canonical rawUrl and no thumbUrl', () => {
+    const manifest = mapTreeToManifest(MULTI_FOLDER_TREE, ctx);
+    const raw = manifest.items.find((i) => i.path === 'Raw/b.jpg');
+    assert.ok(raw);
+    assert.equal(raw.folder, 'Raw');
+    assert.equal(
+      raw.rawUrl,
+      'https://raw.githubusercontent.com/darrstv/GAB-Photobooth-Youth/main/Raw/b.jpg',
+    );
+    // The tree knows nothing about build-time thumbnails.
+    assert.equal(raw.thumbUrl, undefined);
+    assert.equal(raw.isSuspectLfs, false);
+
+    const frame = manifest.items.find((i) => i.path === 'Frame/a.png');
+    assert.equal(frame?.folder, 'Frame');
+    assert.equal(frame?.thumbUrl, undefined);
+  });
+});
+
+describe('createTreesClient allowedFolders default', () => {
+  it('defaults to both folders (Frame + Raw) when allowedFolders is omitted', async () => {
+    const client = createTreesClient({
+      owner: 'darrstv',
+      repo: 'GAB-Photobooth-Youth',
+      branch: 'main',
+      fetchImpl: (async () =>
+        jsonResponse({
+          tree: [
+            { path: 'Frame/a.png', type: 'blob', sha: 'aaaaaaa111', size: 4_000_000 },
+            { path: 'Raw/b.jpg', type: 'blob', sha: 'bbbbbbb222', size: 12_000_000 },
+            { path: 'Other/c.png', type: 'blob', sha: 'ccccccc333', size: 100 },
+          ],
+        })) as unknown as typeof fetch,
+    });
+
+    const result = await client.fetchTree();
+    assert.equal(result.kind, 'ok');
+    if (result.kind !== 'ok') return;
+
+    assert.deepEqual(
+      result.manifest.items.map((i) => i.path),
+      ['Frame/a.png', 'Raw/b.jpg'],
+    );
+    assert.deepEqual([...result.manifest.source.allowedFolders], ['Frame', 'Raw']);
+    assert.equal(
+      result.manifest.items.some((i) => i.path.startsWith('Other/')),
+      false,
+    );
   });
 });

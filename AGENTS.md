@@ -7,9 +7,13 @@ Local repository rules. Read this before touching any file.
 - `Frame/` — 49 PNG overlays, 1080x1920. **READ-ONLY.**
 - `Raw/` — 137 source JPGs, 6240x4160. **READ-ONLY.**
 - `public/manifest.json` — generated artifact (committed, regenerable).
-- `public/thumbs/Frame/` — generated thumbnails (`<stem>.<sha7>.webp`), owned by
-  `scripts/generate-thumbs.ts`. **Never** create `Frame/thumbs/`: thumbnails live ONLY
-  under `public/thumbs/Frame/`, and `Frame/` stays untouched.
+- `public/thumbs/Frame/`, `public/thumbs/Raw/` — generated thumbnails
+  (`<stem>.<sha7>.webp`), owned by `scripts/generate-thumbs.ts`. **Never** create
+  `Frame/thumbs/` or `Raw/thumbs/`: thumbnails live ONLY under `public/thumbs/<folder>/`,
+  and `Frame/`/`Raw/` stay untouched.
+- Indexed folders: `ALLOWED_FOLDERS = ['Frame', 'Raw'] as const` in
+  `src/contracts/manifest.ts`. `Raw/` is indexed for the gallery but never committed as
+  raw source into `public/` or `dist/`.
 - `src/` — application code.
 - `scripts/` — build helpers (zero dependencies except `sharp`).
 - `tests/` — `node:test` suites.
@@ -100,8 +104,18 @@ so the Node-22 constraints above apply to them too.
   `new Date().toISOString()` — the chain is:
   `process.env.MANIFEST_GENERATED_AT` → `git log -1 --format=%cI -- Frame/` → current time.
   The git step never throws; it falls through on failure.
-- Every manifest item carries a **relative** `thumbUrl` (`thumbs/Frame/<stem>.<sha7>.webp`,
+- Every manifest item carries a **relative** `thumbUrl` (`thumbs/<folder>/<stem>.<sha7>.webp`,
   no leading slash) whenever that thumbnail exists; the property is omitted otherwise.
   `scripts/generate-thumbs.ts` is idempotent (an existing non-empty `.webp` is never
   re-encoded, so a second run reports `encoded 0`) and deletes orphaned `.webp` files.
+  - `Frame/` thumbnails: `resize({ width: 400, withoutEnlargement: true }).webp({ quality: 80 })`.
+  - `Raw/` thumbnails: `.rotate()` (EXIF auto-orient, no argument) **before**
+    `resize({ width: 800, height: 800, fit: 'inside', withoutEnlargement: true }).webp({ quality: 78 })`.
+  - Encoding is bounded to 3 parallel `sharp` jobs (never `Promise.all` over all files).
+  - `thumbUrl` is derived by `thumbRelativePath(folder, name, sha)` in the contracts module.
+- `Raw/` files above `LARGE_FILE_BYTES` (8 MiB) are **opt-in** in the lightbox: the modal
+  shows the thumbnail only and requires an explicit "Muat Resolusi Penuh" click before
+  requesting `rawUrl`. `Frame/` items keep automatic progressive preview.
+- The CI guard (`deploy-pages.yml`) validates `dist/` dynamically against `dist/manifest.json`
+  (no source `.png/.jpg/.jpeg`, `items.length > 0`, every `thumbUrl` file exists in `dist/`).
 - `vite.config.ts` sets `base: './'` so the built app works from any deploy path.

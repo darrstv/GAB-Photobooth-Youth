@@ -232,6 +232,8 @@ a {
 .toolbar__filters {
   margin-top: 10px;
   justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 8px;
 }
 
 .search {
@@ -295,15 +297,10 @@ a {
 
 .chips {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
   padding-bottom: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.chips::-webkit-scrollbar {
-  display: none;
 }
 
 .chip {
@@ -337,6 +334,25 @@ a {
 
 .chip--active:hover {
   color: var(--accent-ink);
+}
+
+/* Count sits in muted parentheses so the label stays the primary signal. */
+.chip__count {
+  margin-left: 6px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip__count::before {
+  content: '(';
+}
+
+.chip__count::after {
+  content: ')';
+}
+
+.chip--active .chip__count {
+  opacity: 0.8;
 }
 
 .toolbar__meta {
@@ -386,6 +402,20 @@ a {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+}
+
+/* Media box adapts to the active folder; images stay object-contain so nothing
+   is ever cropped, regardless of the card's outer ratio. */
+.gallery__grid--portrait .asset-card__media {
+  aspect-ratio: 9 / 16;
+}
+
+.gallery__grid--landscape .asset-card__media {
+  aspect-ratio: 3 / 2;
+}
+
+.gallery__grid--balanced .asset-card__media {
+  aspect-ratio: 4 / 5;
 }
 
 .gallery__footer {
@@ -693,6 +723,22 @@ a {
   border-radius: var(--radius-sm);
 }
 
+/* Preview frame follows the asset's natural orientation; layers stay contained. */
+.lightbox__frame--portrait {
+  width: min(100%, calc(var(--frame-max-h) * 9 / 16));
+  aspect-ratio: 9 / 16;
+}
+
+.lightbox__frame--landscape {
+  width: min(100%, calc(var(--frame-max-h) * 3 / 2));
+  aspect-ratio: 3 / 2;
+}
+
+.lightbox__frame--balanced {
+  width: min(100%, calc(var(--frame-max-h) * 4 / 5));
+  aspect-ratio: 4 / 5;
+}
+
 .lightbox__layer {
   position: absolute;
   inset: 0;
@@ -750,6 +796,37 @@ a {
   font-weight: 700;
   letter-spacing: 0.04em;
   pointer-events: none;
+}
+
+/* Quota-saving gate for big files: the thumbnail stays visible behind a soft
+   scrim until the user explicitly asks for the full-resolution download. */
+.lightbox__optin {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+  background: rgba(11, 12, 14, 0.58);
+}
+
+.lightbox__optin-btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.lightbox__optin-hint {
+  max-width: 260px;
+  margin: 0;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.85;
 }
 
 /* Non-blocking notice when the full image fails but the preview survived. */

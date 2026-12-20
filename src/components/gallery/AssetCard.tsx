@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { OverlayAsset } from '../../contracts/manifest.ts';
-import { formatBytes } from '../../contracts/manifest.ts';
+import { formatBytes, LARGE_FILE_BYTES } from '../../contracts/manifest.ts';
 import {
   imageStageOnRetry,
   initialImageStage,
@@ -8,6 +8,7 @@ import {
   type ImageStage,
 } from './imageFallback.ts';
 import { withCacheBust } from '../../services/github/urlBuilder.ts';
+import { cardDimensionsForFolder } from './aspect.ts';
 
 // Evaluated once. Vite sets BASE_URL to './' in production and '/' in dev.
 const BASE = import.meta.env.BASE_URL || '/';
@@ -23,6 +24,7 @@ export interface AssetCardProps {
 
 export function AssetCard({ asset, onOpen }: AssetCardProps) {
   const hasThumb = asset.thumbUrl !== undefined;
+  const { width, height } = cardDimensionsForFolder(asset.folder);
   const [stage, setStage] = useState<ImageStage>(() => initialImageStage(hasThumb));
   const [attempt, setAttempt] = useState(0);
 
@@ -62,8 +64,8 @@ export function AssetCard({ asset, onOpen }: AssetCardProps) {
               className="asset-card__img"
               src={src}
               alt={asset.name}
-              width={1080}
-              height={1920}
+              width={width}
+              height={height}
               loading="lazy"
               decoding="async"
               onError={() =>
@@ -75,7 +77,7 @@ export function AssetCard({ asset, onOpen }: AssetCardProps) {
 
         {stage !== 'failed' && (
           <div className="asset-card__badges">
-            {asset.sizeBytes > 8_388_608 && (
+            {asset.sizeBytes > LARGE_FILE_BYTES && (
               <span className="badge badge--size" title={`${formatBytes(asset.sizeBytes)} — ukuran besar`}>Besar</span>
             )}
             {asset.isSuspectLfs && (

@@ -42,7 +42,17 @@ export const IMAGE_EXTENSIONS: readonly string[] = [
   '.svg',
 ];
 
-export const ALLOWED_FOLDERS: readonly string[] = ['Frame'];
+export const ALLOWED_FOLDERS = ['Frame', 'Raw'] as const;
+
+/** Files above this size are opt-in in the lightbox: never auto-downloaded. */
+export const LARGE_FILE_BYTES = 8_388_608;
+
+/** Relative, base-agnostic thumbnail path: `thumbs/<folder>/<stem>.<sha7>.webp`. */
+export function thumbRelativePath(folder: string, name: string, sha: string): string {
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  return `thumbs/${folder}/${stem}.${sha.slice(0, 7)}.webp`;
+}
 
 /** True when `path` points at a file whose extension is a known image extension. */
 export function isImagePath(path: string): boolean {

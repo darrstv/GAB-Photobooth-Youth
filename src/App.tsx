@@ -4,6 +4,7 @@ import type { GalleryManifest, OverlayAsset } from './contracts/manifest.ts';
 import type { ManifestStatus } from './services/github/manifestLoader.ts';
 import { createManifestLoader } from './services/github/manifestLoader.ts';
 import { GalleryToolbar } from './components/gallery/GalleryToolbar.tsx';
+import type { FolderTab } from './components/gallery/GalleryToolbar.tsx';
 import { GalleryGrid } from './components/gallery/GalleryGrid.tsx';
 import { LightboxModal } from './components/lightbox/LightboxModal.tsx';
 
@@ -57,10 +58,13 @@ export default function App() {
 
   const items = manifest?.items ?? [];
 
-  const folders = useMemo(() => {
-    const unique = new Set<string>();
-    for (const item of items) unique.add(item.folder);
-    return ['all', ...Array.from(unique).sort((a, b) => a.localeCompare(b))];
+  const folderTabs = useMemo<FolderTab[]>(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(item.folder, (counts.get(item.folder) ?? 0) + 1);
+    const perFolder = Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([folder, count]) => ({ id: folder, label: folder, count }));
+    return [{ id: 'all', label: 'Semua', count: items.length }, ...perFolder];
   }, [items]);
 
   const filtered = useMemo(
@@ -105,7 +109,7 @@ export default function App() {
       <GalleryToolbar
         query={query}
         onQueryChange={setQuery}
-        folders={folders}
+        folderTabs={folderTabs}
         activeFolder={activeFolder}
         onFolderChange={setActiveFolder}
         status={status}
@@ -129,6 +133,7 @@ export default function App() {
         ) : (
           <GalleryGrid
             assets={filtered}
+            activeFolder={activeFolder}
             totalCount={filtered.length}
             visibleCount={visibleCount}
             onShowMore={handleShowMore}

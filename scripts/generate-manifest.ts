@@ -1,5 +1,5 @@
 // scripts/generate-manifest.ts
-// Builds public/manifest.json from git-tracked files under Frame/.
+// Builds public/manifest.json from git-tracked files under Frame/ and Raw/.
 // Deterministic for a fixed MANIFEST_GENERATED_AT. Zero dependencies.
 //
 // Run with: node scripts/generate-manifest.ts   (Node 22 native TS type stripping)
@@ -16,6 +16,7 @@ import {
   isImagePath,
   isLfsPointerHeader,
   isSuspectLfsSize,
+  thumbRelativePath,
   type GalleryManifest,
   type OverlayAsset,
 } from '../src/contracts/manifest.ts';
@@ -24,9 +25,6 @@ import { buildRawUrl, GITHUB_BRANCH, GITHUB_OWNER, GITHUB_REPO } from '../src/se
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const OUTPUT_PATH = join(ROOT, 'public', 'manifest.json');
-const THUMBS_DIR = join(ROOT, 'public', 'thumbs', 'Frame');
-// Relative (no leading slash) so it works under any deploy base / `base: './'`.
-const THUMB_URL_PREFIX = 'thumbs/Frame';
 
 const LFS_HEADER_BYTES = 64;
 
@@ -58,14 +56,15 @@ interface TrackedLine {
 /**
  * `generatedAt` fallback chain:
  *   1. `MANIFEST_GENERATED_AT` env var (deterministic / CI override)
- *   2. last commit date touching `Frame/` via `git log -1 --format=%cI -- Frame/`
+ *   2. last commit date touching `Frame/` or `Raw/` via
+ *      `git log -1 --format=%cI -- Frame/ Raw/`
  *   3. current time (only when git is unavailable — never throws)
  */
 function resolveGeneratedAt(): string {
   const fromEnv = process.env.MANIFEST_GENERATED_AT;
   if (fromEnv !== undefined && fromEnv.trim().length > 0) return fromEnv;
   try {
-    const stdout = execSync('git log -1 --format=%cI -- Frame/', {
+    const stdout = execSync('git log -1 --format=%cI -- Frame/ Raw/', {
       cwd: ROOT,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -80,16 +79,16 @@ function resolveGeneratedAt(): string {
 
 /**
  * `thumbUrl` for a tracked asset, or `undefined` when the thumbnail has not
- * been generated yet (`scripts/generate-thumbs.ts`). Always relative:
- * `thumbs/Frame/<stem>.<sha7>.webp`.
+ * been generated yet (`scripts/generate-thumbs.ts`). Always relative (no leading
+ * slash): `thumbs/<folder>/<stem>.<sha7>.webp`, from `thumbRelativePath`.
  */
 function thumbUrlFor(path: string, sha: string): string | undefined {
-  const name = path.slice(path.lastIndexOf('/') + 1);
-  const dot = name.lastIndexOf('.');
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const target = join(THUMBS_DIR, `${stem}.${sha.slice(0, 7)}.webp`);
-  if (!existsSync(target)) return undefined;
-  return `${THUMB_URL_PREFIX}/${stem}.${sha.slice(0, 7)}.webp`;
+  const segments = path.split('/');
+  const name = segments[segments.length - 1];
+  const folder = segments.length > 1 ? segments[segments.length - 2] : '';
+  const rel = thumbRelativePath(folder, name, sha);
+  if (!existsSync(join(ROOT, 'public', rel))) return undefined;
+  return rel;
 }
 
 function listTrackedImages(): TrackedLine[] {
@@ -183,9 +182,14 @@ function main(): void {
 
   const suspect = manifest.items.filter((i) => i.isSuspectLfs).length;
   const totalBytes = manifest.items.reduce((sum, i) => sum + i.sizeBytes, 0);
+  const withThumb = manifest.items.filter((i) => i.thumbUrl !== undefined).length;
+  const breakdown = ALLOWED_FOLDERS.map(
+    (folder) => `${folder}: ${manifest.items.filter((i) => i.folder === folder).length}`,
+  ).join(', ');
   console.log(
-    `Wrote ${OUTPUT_PATH} — ${manifest.items.length} items, ` +
+    `Wrote ${OUTPUT_PATH} — ${manifest.items.length} items (${breakdown}), ` +
       `${suspect} suspect-LFS, ${totalBytes} bytes total, ` +
+      `${withThumb}/${manifest.items.length} with thumbUrl, ` +
       `extensions: ${IMAGE_EXTENSIONS.join(',')}`,
   );
 }

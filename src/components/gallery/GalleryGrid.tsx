@@ -1,21 +1,23 @@
 import type { OverlayAsset } from '../../contracts/manifest.ts';
 import { AssetCard } from './AssetCard.tsx';
+import { aspectClassForFolder } from './aspect.ts';
 
 export interface GalleryGridProps {
   assets: OverlayAsset[];
+  activeFolder: string;
   totalCount: number;
   visibleCount: number;
   onShowMore: () => void;
   onOpen: (index: number) => void;
 }
 
-export function GalleryGrid({ assets, totalCount, visibleCount, onShowMore, onOpen }: GalleryGridProps) {
+export function GalleryGrid({ assets, activeFolder, totalCount, visibleCount, onShowMore, onOpen }: GalleryGridProps) {
   const visible = assets.slice(0, visibleCount);
   const remaining = assets.length - visibleCount;
 
   return (
     <section className="gallery" aria-label="Galeri frame">
-      <div className="gallery__grid">
+      <div className={`gallery__grid ${aspectClassForFolder(activeFolder)}`}>
         {visible.map((asset, index) => (
           <AssetCard key={asset.id} asset={asset} onOpen={() => onOpen(index)} />
         ))}

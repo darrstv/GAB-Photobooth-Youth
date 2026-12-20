@@ -18,10 +18,16 @@ const STATUS_META: Record<StatusValue, StatusMeta> = {
   error: { label: 'Error', tone: 'danger' },
 };
 
+export interface FolderTab {
+  id: string;
+  label: string;
+  count: number;
+}
+
 export interface GalleryToolbarProps {
   query: string;
   onQueryChange: (value: string) => void;
-  folders: string[];
+  folderTabs: FolderTab[];
   activeFolder: string;
   onFolderChange: (folder: string) => void;
   status: StatusValue;
@@ -34,7 +40,7 @@ export interface GalleryToolbarProps {
 export function GalleryToolbar({
   query,
   onQueryChange,
-  folders,
+  folderTabs,
   activeFolder,
   onFolderChange,
   status,
@@ -87,17 +93,18 @@ export function GalleryToolbar({
 
       <div className="toolbar__filters">
         <div className="chips" role="group" aria-label="Filter folder">
-          {folders.map((folder) => {
-            const active = folder === activeFolder;
+          {folderTabs.map((tab) => {
+            const active = tab.id === activeFolder;
             return (
               <button
-                key={folder}
+                key={tab.id}
                 type="button"
                 className={`chip${active ? ' chip--active' : ''}`}
                 aria-pressed={active}
-                onClick={() => onFolderChange(folder)}
+                onClick={() => onFolderChange(tab.id)}
               >
-                {folder === 'all' ? 'Semua folder' : folder}
+                {tab.label}
+                <span className="chip__count">{tab.count}</span>
               </button>
             );
           })}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { OverlayAsset } from '../../contracts/manifest.ts';
 import { formatBytes, shortSha } from '../../contracts/manifest.ts';
 import { withCacheBust } from '../../services/github/urlBuilder.ts';
+import { requiresOptInFullRes, lightboxFrameAspectClass } from './lightboxPolicy.ts';
 
 // Evaluated once. Vite sets BASE_URL to './' in production and '/' in dev.
 const BASE = import.meta.env.BASE_URL || '/';
@@ -31,10 +32,20 @@ interface ViewState {
   failed: boolean;
   retry: number;
   dimensions: { w: number; h: number } | null;
+  /** Set only after the user explicitly asks for a big file's full resolution. */
+  fullRequested: boolean;
 }
 
 function freshView(id: string): ViewState {
-  return { id, fullLoaded: false, thumbLoaded: false, failed: false, retry: 0, dimensions: null };
+  return {
+    id,
+    fullLoaded: false,
+    thumbLoaded: false,
+    failed: false,
+    retry: 0,
+    dimensions: null,
+    fullRequested: false,
+  };
 }
 
 const BG_OPTIONS: ReadonlyArray<{ value: BackgroundMode; label: string }> = [
@@ -66,6 +77,13 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
   const failed = fresh && view.failed;
   const retry = fresh ? view.retry : 0;
   const dimensions = fresh ? view.dimensions : null;
+  const fullRequested = fresh && view.fullRequested;
+
+  // Big files with a thumbnail stay thumbnail-only until the user opts in.
+  // Everything else keeps the automatic progressive two-layer preview.
+  const optIn = requiresOptInFullRes(asset);
+  const showFullLayer = !optIn || fullRequested;
+  const frameAspectClass = lightboxFrameAspectClass(asset.folder);
 
   const thumbSrc = asset.thumbUrl ? withBase(asset.thumbUrl) : null;
   // withCacheBust only reads the first 8 chars, so the retry marker goes in front.
@@ -144,7 +162,21 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
       failed: false,
       fullLoaded: false,
       dimensions: null,
+      fullRequested: true,
       retry: (prev.id === asset.id ? prev.retry : 0) + 1,
+    }));
+  };
+
+  // Explicit opt-in: start loading the full-resolution layer for this asset only.
+  const handleRequestFull = () => {
+    setView((prev) => ({
+      ...prev,
+      id: asset.id,
+      fullRequested: true,
+      failed: false,
+      fullLoaded: false,
+      dimensions: null,
+      retry: 0,
     }));
   };
 
@@ -196,7 +228,7 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
                 </div>
               </div>
             ) : (
-              <div className="lightbox__frame" key={asset.id}>
+              <div className={`lightbox__frame ${frameAspectClass}`} key={asset.id}>
                 {!fullLoaded && !thumbLoaded && (
                   <span className="lightbox__shimmer" aria-hidden="true" />
                 )}
@@ -212,20 +244,37 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
                   />
                 )}
 
-                <img
-                  className={`lightbox__layer lightbox__layer--full${fullLoaded ? ' lightbox__layer--full-loaded' : ''}`}
-                  src={fullSrc}
-                  alt={asset.name}
-                  onLoad={(event) => {
-                    const w = event.currentTarget.naturalWidth;
-                    const h = event.currentTarget.naturalHeight;
-                    setView((prev) => ({ ...prev, id: asset.id, fullLoaded: true, dimensions: { w, h } }));
-                  }}
-                  onError={() => setView((prev) => ({ ...prev, id: asset.id, failed: true }))}
-                />
+                {showFullLayer && (
+                  <img
+                    className={`lightbox__layer lightbox__layer--full${fullLoaded ? ' lightbox__layer--full-loaded' : ''}`}
+                    src={fullSrc}
+                    alt={asset.name}
+                    onLoad={(event) => {
+                      const w = event.currentTarget.naturalWidth;
+                      const h = event.currentTarget.naturalHeight;
+                      setView((prev) => ({ ...prev, id: asset.id, fullLoaded: true, dimensions: { w, h } }));
+                    }}
+                    onError={() => setView((prev) => ({ ...prev, id: asset.id, failed: true }))}
+                  />
+                )}
 
                 {thumbSrc && !fullLoaded && !failed && (
                   <span className="lightbox__quality">Pratinjau</span>
+                )}
+
+                {optIn && !fullRequested && !failed && (
+                  <div className="lightbox__optin">
+                    <button
+                      type="button"
+                      className="btn btn--primary lightbox__optin-btn"
+                      onClick={handleRequestFull}
+                    >
+                      Muat Resolusi Penuh ({formatBytes(asset.sizeBytes)})
+                    </button>
+                    <p className="lightbox__optin-hint">
+                      Hemat kuota — pratinjau ditampilkan sampai resolusi penuh diminta.
+                    </p>
+                  </div>
                 )}
               </div>
             )}

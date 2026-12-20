@@ -50,7 +50,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Verify dist contains no Frame/ or Raw/ source images
+      - name: Verify dist manifest and thumbnails
         run: |
           set -euo pipefail
           leaked="$(find dist -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) -print)"
@@ -60,9 +60,28 @@ jobs:
             exit 1
           fi
           test -f dist/manifest.json
-          count="$(find dist/thumbs/Frame -type f -name '*.webp' | wc -l)"
-          echo "dist/thumbs/Frame webp count: $count"
-          test "$count" -eq 49
+          node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const manifest = JSON.parse(fs.readFileSync("dist/manifest.json", "utf8"));
+          const items = Array.isArray(manifest.items) ? manifest.items : [];
+          if (items.length === 0) {
+            console.error("dist/manifest.json has no items");
+            process.exit(1);
+          }
+          let thumbs = 0;
+          let missing = 0;
+          for (const item of items) {
+            if (typeof item.thumbUrl !== "string" || item.thumbUrl.length === 0) continue;
+            thumbs += 1;
+            if (!fs.existsSync(path.join("dist", item.thumbUrl))) {
+              console.error("missing thumbnail in dist: " + item.thumbUrl);
+              missing += 1;
+            }
+          }
+          if (missing > 0) process.exit(1);
+          console.log("manifest items: " + items.length + ", thumbnails verified: " + thumbs);
+          '
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

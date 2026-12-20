@@ -2,6 +2,7 @@
 // Network layer for the GitHub git/trees endpoint. All quota logic goes through the guard.
 
 import {
+  ALLOWED_FOLDERS,
   assetId,
   isImagePath,
   isSuspectLfsSize,
@@ -60,7 +61,8 @@ function fileName(path: string): string {
 /**
  * Strictly filter a `git/trees?recursive=1` payload down to overlay assets:
  * `type === 'blob'`, inside an allowed folder, with a known image extension.
- * `Raw/` can never leak through here.
+ * Only folders present in `allowedFolders` are kept — nothing else can leak
+ * through here.
  */
 export function mapTreeToManifest(
   tree: unknown,
@@ -136,7 +138,7 @@ export function createTreesClient(o: {
   const fetchImpl = o.fetchImpl ?? fetch;
   const guard = o.guard ?? createRateLimitGuard({ now: o.now });
   const now = o.now ?? (() => Date.now());
-  const allowedFolders = o.allowedFolders ?? ['Frame'];
+  const allowedFolders = o.allowedFolders ?? ALLOWED_FOLDERS;
   const treeUrl = o.treeUrl ?? GITHUB_TREE_URL;
 
   return {

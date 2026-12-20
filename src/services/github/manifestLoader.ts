@@ -2,6 +2,7 @@
 // Orchestrates static manifest fetch + live GitHub refresh. Never throws.
 
 import {
+  ALLOWED_FOLDERS,
   safeParseManifest,
   type GalleryManifest,
 } from '../../contracts/manifest.ts';
@@ -31,7 +32,7 @@ function emptyManifest(generatedAt?: string): GalleryManifest {
       owner: GITHUB_OWNER,
       repo: GITHUB_REPO,
       branch: GITHUB_BRANCH,
-      allowedFolders: ['Frame'],
+      allowedFolders: [...ALLOWED_FOLDERS],
       generatedAt: generatedAt ?? new Date().toISOString(),
     },
     items: [],
