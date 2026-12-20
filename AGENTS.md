@@ -1,0 +1,87 @@
+# AGENTS.md — GAB Photobooth Youth
+
+Local repository rules. Read this before touching any file.
+
+## Repository layout
+
+- `Frame/` — 49 PNG overlays, 1080x1920. **READ-ONLY.**
+- `Raw/` — 137 source JPGs, 6240x4160. **READ-ONLY.**
+- `public/manifest.json` — generated artifact (committed, regenerable).
+- `src/` — application code.
+- `scripts/` — zero-dependency build helpers.
+- `tests/` — `node:test` suites.
+
+**Never** modify, move, rename, copy, delete or `git add` anything under `Frame/` or `Raw/`.
+**Never** copy `Frame/` or `Raw/` into `public/` or `dist/`. **Never** run `git gc`, never write
+into `.git/objects`, never introduce Git LFS.
+
+## Three-layer separation (mandatory)
+
+| Layer | Path | Owns | Must never contain |
+|---|---|---|---|
+| Contracts | `src/contracts/` | schema, types, pure parsers/validators | network calls, cache, DOM |
+| Services | `src/services/github/` | fetch, cache, rate-limit, GitHub URL building | React/JSX, DOM reads |
+| Components | `src/components/` | UI only | `api.github.com`, rate-limit header reads |
+
+Cross-layer imports flow one way: `components → services → contracts`. Never the reverse.
+
+## Dependencies
+
+- `dependencies`: `react`, `react-dom` **only**.
+- `devDependencies`: `vite`, `@vitejs/plugin-react`, `typescript`, `@types/react`,
+  `@types/react-dom` **only**.
+- No `@types/node`, no testing libraries, no CSS frameworks. Tests use `node:test` +
+  `node:assert/strict`. Scripts use Node built-ins.
+
+## Node 22 native TypeScript constraints
+
+Tests and scripts run through Node 22's built-in type stripping, so:
+
+- **No** `enum` (use `type` / `as const`).
+- **No** `namespace` (use ES modules).
+- **No** parameter properties (`constructor(private x)` is a syntax error under stripping).
+- Use `type`, `interface`, `as const`, and type-only imports where needed.
+
+## Import style
+
+Internal imports **must** carry the explicit extension so `node --test`, `tsc --noEmit` and
+`vite build` all resolve the same files:
+
+```ts
+import { buildRawUrl } from '../services/github/urlBuilder.ts';
+import type { RateLimitGuard } from '../services/github/rateLimitGuard.ts';
+```
+
+`.tsx` for JSX files: `import App from './App.tsx';`
+
+## Secrets
+
+No PAT, OAuth token, or `Authorization` header may appear in client code, and no secret goes in
+`.env*` (those files are gitignored). The app calls GitHub unauthenticated; rate limits are
+handled by `src/services/github/rateLimitGuard.ts`.
+
+## Verification (run before reporting any change as done)
+
+```bash
+npm install
+npm run generate:manifest   # regenerates public/manifest.json from git-tracked Frame/ files
+npm test                    # node --test "tests/*.test.ts"
+npm run typecheck           # tsc --noEmit (covers src/ only; scripts/ and tests/ are excluded
+                            #  deliberately because @types/node is not permitted)
+npm run build               # vite build
+```
+
+`npm test` uses the `tests/*.test.ts` glob because Node 22 rejects a bare directory as a
+positional `--test` argument (`MODULE_NOT_FOUND`); the glob is expanded by Node itself and
+works on Windows and POSIX alike.
+
+Only files reachable from `index.html` enter the Vite bundle; `scripts/` and `tests/` are
+excluded from `tsconfig.json` `include` on purpose: they import `node:*` modules and
+`@types/node` is not an allowed dependency. They still must run under Node 22 type stripping,
+so the Node-22 constraints above apply to them too.
+
+## Notes on scope
+
+- `public/manifest.json` is deterministic for a fixed `MANIFEST_GENERATED_AT`:
+  `MANIFEST_GENERATED_AT=2026-01-01T00:00:00.000Z npm run generate:manifest` reproduces the
+  same bytes.

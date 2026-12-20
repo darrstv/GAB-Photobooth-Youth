@@ -1,0 +1,191 @@
+// tests/manifest.test.ts
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import {
+  ALLOWED_FOLDERS,
+  assetId,
+  formatBytes,
+  IMAGE_EXTENSIONS,
+  isImagePath,
+  isLfsPointerHeader,
+  isSuspectLfsSize,
+  MANIFEST_VERSION,
+  parseManifest,
+  safeParseManifest,
+  shortSha,
+  type GalleryManifest,
+} from '../src/contracts/manifest.ts';
+
+function validManifest(): GalleryManifest {
+  return {
+    version: 1,
+    source: {
+      mode: 'static',
+      owner: 'darrstv',
+      repo: 'GAB-Photobooth-Youth',
+      branch: 'main',
+      allowedFolders: ['Frame'],
+      generatedAt: '2026-12-20T00:00:00.000Z',
+    },
+    items: [
+      {
+        id: 'frame-a-png-abc1234',
+        name: 'a.png',
+        path: 'Frame/a.png',
+        folder: 'Frame',
+        ext: '.png',
+        sha: 'abc1234def56789',
+        sizeBytes: 4_000_000,
+        rawUrl: 'https://raw.githubusercontent.com/darrstv/GAB-Photobooth-Youth/main/Frame/a.png',
+        tags: ['hero'],
+        isSuspectLfs: false,
+      },
+    ],
+  };
+}
+
+describe('constants', () => {
+  it('pins the frozen values', () => {
+    assert.equal(MANIFEST_VERSION, 1);
+    assert.deepEqual([...IMAGE_EXTENSIONS], ['.png', '.webp', '.jpg', '.jpeg', '.svg']);
+    assert.deepEqual([...ALLOWED_FOLDERS], ['Frame']);
+  });
+});
+
+describe('isImagePath', () => {
+  it('accepts known image extensions case-insensitively', () => {
+    assert.equal(isImagePath('Frame/a.PNG'), true);
+    assert.equal(isImagePath('Frame/a.jpg'), true);
+    assert.equal(isImagePath('Frame/a.jpeg'), true);
+    assert.equal(isImagePath('Frame/a.webp'), true);
+    assert.equal(isImagePath('Frame/a.svg'), true);
+  });
+
+  it('rejects non-image paths and raw photos by extension', () => {
+    assert.equal(isImagePath('Frame/notes.txt'), false);
+    assert.equal(isImagePath('Frame/noext'), false);
+    assert.equal(isImagePath('Frame/a.png.bak'), false);
+  });
+});
+
+describe('parseManifest / safeParseManifest', () => {
+  it('accepts a valid manifest', () => {
+    const parsed = parseManifest(validManifest());
+    assert.equal(parsed.version, 1);
+    assert.equal(parsed.items.length, 1);
+    assert.equal(parsed.source.owner, 'darrstv');
+  });
+
+  it('throws on a non-object', () => {
+    assert.throws(() => parseManifest(null), Error);
+    assert.throws(() => parseManifest('nope'), Error);
+  });
+
+  it('throws on a wrong version', () => {
+    assert.throws(() => parseManifest({ ...validManifest(), version: 2 }), /version/);
+  });
+
+  it('throws when items is missing or malformed', () => {
+    const base = validManifest();
+    assert.throws(() => parseManifest({ ...base, items: undefined }), /items/);
+    assert.throws(() => parseManifest({ ...base, items: [{ id: 1 }] }), /items\[0\]/);
+  });
+
+  it('throws when source fields are wrong', () => {
+    const base = validManifest();
+    assert.throws(
+      () => parseManifest({ ...base, source: { ...base.source, mode: 'nope' } }),
+      /mode/,
+    );
+    assert.throws(
+      () => parseManifest({ ...base, source: { ...base.source, owner: '' } }),
+      /owner/,
+    );
+  });
+
+  it('safeParseManifest never throws', () => {
+    const ok = safeParseManifest(validManifest());
+    assert.equal(ok.ok, true);
+    const bad = safeParseManifest({ version: 9 });
+    assert.equal(bad.ok, false);
+    if (!bad.ok) assert.equal(typeof bad.error, 'string');
+  });
+
+  it('rejects Raw/ style items only by folder, not by shape', () => {
+    // The parser is schema-only; folder allow-listing happens in the service layer.
+    const m = validManifest();
+    m.items[0].path = 'Raw/DSCF1.JPG';
+    const parsed = parseManifest(m);
+    assert.equal(parsed.items[0].path, 'Raw/DSCF1.JPG');
+  });
+});
+
+describe('isSuspectLfsSize', () => {
+  it('flags empty and sub-512-byte blobs', () => {
+    assert.equal(isSuspectLfsSize(0), true);
+    assert.equal(isSuspectLfsSize(1), true);
+    assert.equal(isSuspectLfsSize(511), true);
+  });
+
+  it('accepts real overlay sizes', () => {
+    assert.equal(isSuspectLfsSize(512), false);
+    assert.equal(isSuspectLfsSize(4_000_000), false);
+  });
+
+  it('flags non-finite sizes', () => {
+    assert.equal(isSuspectLfsSize(Number.NaN), true);
+  });
+});
+
+describe('formatBytes', () => {
+  it('formats bytes, KB, MB', () => {
+    assert.equal(formatBytes(0), '0 B');
+    assert.equal(formatBytes(511), '511 B');
+    assert.equal(formatBytes(1024), '1 KB');
+    assert.equal(formatBytes(4_000_000), '3.8 MB');
+    assert.equal(formatBytes(1_048_576), '1 MB');
+    assert.equal(formatBytes(10 * 1024 * 1024), '10 MB');
+  });
+
+  it('never throws on bad input', () => {
+    assert.equal(formatBytes(-1), '0 B');
+    assert.equal(formatBytes(Number.NaN), '0 B');
+  });
+});
+
+describe('shortSha', () => {
+  it('returns the first 7 characters', () => {
+    assert.equal(shortSha('abc1234def56789'), 'abc1234');
+    assert.equal(shortSha('short'), 'short');
+    assert.equal(shortSha(undefined as unknown as string), '');
+  });
+});
+
+describe('isLfsPointerHeader', () => {
+  it('detects the Git LFS pointer magic', () => {
+    const magic = 'version https://git-lfs.github.com/spec/v1';
+    assert.equal(isLfsPointerHeader(new TextEncoder().encode(magic)), true);
+    assert.equal(
+      isLfsPointerHeader(new TextEncoder().encode(`${magic}\noid sha256:abc\nsize 138\n`)),
+      true,
+    );
+  });
+
+  it('rejects PNG headers and short buffers', () => {
+    assert.equal(isLfsPointerHeader(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), false);
+    assert.equal(isLfsPointerHeader(new Uint8Array(0)), false);
+    assert.equal(isLfsPointerHeader(new TextEncoder().encode('versio')), false);
+  });
+});
+
+describe('assetId', () => {
+  it('is stable and folder-scoped', () => {
+    assert.equal(assetId('Frame', 'a.png', 'abc1234def'), 'frame-a-png-abc1234');
+    assert.equal(
+      assetId('Frame', 'a.png', 'abc1234def'),
+      assetId('Frame', 'a.png', 'abc1234def'),
+    );
+    assert.notEqual(assetId('Frame', 'a.png', 'abc1234def'), assetId('Raw', 'a.png', 'abc1234def'));
+  });
+});
