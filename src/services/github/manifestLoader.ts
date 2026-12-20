@@ -48,7 +48,9 @@ export function createManifestLoader(o?: {
   getCurrent(): GalleryManifest | null;
 } {
   const fetchImpl = o?.fetchImpl ?? fetch;
-  const manifestUrl = o?.manifestUrl ?? '/manifest.json';
+  // Relative by design: the CALLER prefixes `import.meta.env.BASE_URL`.
+  // Never reference `import.meta` here — this module must run under `node --test`.
+  const manifestUrl = o?.manifestUrl ?? 'manifest.json';
   const treesClient =
     o?.treesClient ??
     createTreesClient({
@@ -111,10 +113,25 @@ export function createManifestLoader(o?: {
         return fallback(`GitHub refresh failed: ${message}`);
       }
 
+      // Thumbnails are a build-time artifact the live tree knows nothing about:
+      // carry them over from the snapshot we already hold, keyed by blob sha.
+      const thumbs = new Map<string, string>();
+      for (const item of current?.items ?? []) {
+        if (item.thumbUrl !== undefined) thumbs.set(item.sha, item.thumbUrl);
+      }
+
       switch (result.kind) {
-        case 'ok':
-          current = result.manifest;
-          return { status: 'fresh', manifest: result.manifest };
+        case 'ok': {
+          const items = result.manifest.items.map((item) => {
+            const thumbUrl = thumbs.get(item.sha);
+            if (thumbUrl === undefined || item.thumbUrl !== undefined) return item;
+            return { ...item, thumbUrl }; // new object — never mutate the incoming one
+          });
+          const manifest: GalleryManifest =
+            thumbs.size === 0 ? result.manifest : { ...result.manifest, items };
+          current = manifest;
+          return { status: 'fresh', manifest };
+        }
         case 'not-modified': {
           const manifest = current ?? emptyManifest();
           return {
@@ -124,7 +141,7 @@ export function createManifestLoader(o?: {
           };
         }
         case 'rate-limited': {
-          const manifest = current ?? emptyManifest();
+          const manifest = result.manifest ?? current ?? emptyManifest();
           return {
             status: 'rate-limited',
             manifest,

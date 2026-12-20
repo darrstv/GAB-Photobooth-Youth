@@ -682,11 +682,100 @@ a {
   background-size: 24px 24px;
 }
 
-.lightbox__img {
+/* Stable 9:16 stage box: both preview layers are absolute inside it, so the
+   full-resolution image can take over without any layout shift. */
+.lightbox__frame {
+  --frame-max-h: 70vh;
+  position: relative;
+  width: min(100%, calc(var(--frame-max-h) * 9 / 16));
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+
+.lightbox__layer {
+  position: absolute;
+  inset: 0;
   display: block;
-  max-width: 100%;
-  max-height: 70vh;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+}
+
+.lightbox__layer--thumb {
+  z-index: 1;
+}
+
+.lightbox__layer--full {
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.lightbox__layer--full-loaded {
+  opacity: 1;
+}
+
+/* Neutral placeholder while neither layer has painted yet. */
+.lightbox__shimmer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(
+    100deg,
+    rgba(128, 128, 128, 0.06) 20%,
+    rgba(128, 128, 128, 0.2) 50%,
+    rgba(128, 128, 128, 0.06) 80%
+  );
+  background-size: 200% 100%;
+  animation: lightbox-shimmer 1.4s linear infinite;
+}
+
+@keyframes lightbox-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* Small hint shown while the low-res preview is on screen. */
+.lightbox__quality {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(11, 12, 14, 0.72);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
+/* Non-blocking notice when the full image fails but the preview survived. */
+.lightbox__notice {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 8px 10px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(217, 164, 65, 0.5);
+  border-radius: var(--radius-sm);
+  background: rgba(11, 12, 14, 0.9);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: var(--shadow);
+}
+
+.lightbox__notice .btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .lightbox__nav {
@@ -872,8 +961,8 @@ a {
     max-height: calc(100vh - 120px);
   }
 
-  .lightbox__img {
-    max-height: calc(100vh - 160px);
+  .lightbox__frame {
+    --frame-max-h: calc(100vh - 160px);
   }
 
   .lightbox__meta {
@@ -910,5 +999,13 @@ a {
 
   .lightbox__nav:active {
     transform: translateY(-50%);
+  }
+
+  .lightbox__shimmer {
+    animation: none;
+  }
+
+  .lightbox__layer--full {
+    transition: none;
   }
 }

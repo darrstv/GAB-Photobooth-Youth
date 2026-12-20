@@ -16,6 +16,8 @@ import {
   shortSha,
   type GalleryManifest,
 } from '../src/contracts/manifest.ts';
+import { createManifestLoader } from '../src/services/github/manifestLoader.ts';
+import type { TreesFetchResult } from '../src/services/github/treesClient.ts';
 
 function validManifest(): GalleryManifest {
   return {
@@ -187,5 +189,81 @@ describe('assetId', () => {
       assetId('Frame', 'a.png', 'abc1234def'),
     );
     assert.notEqual(assetId('Frame', 'a.png', 'abc1234def'), assetId('Raw', 'a.png', 'abc1234def'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// manifestLoader: thumbUrl survives a live GitHub refresh (sha match)
+// ---------------------------------------------------------------------------
+
+function jsonResponse(payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('manifestLoader thumbUrl preservation', () => {
+  it('keeps thumbUrl across a live refresh when the blob sha matches', async () => {
+    const base = validManifest();
+    const staticManifest: GalleryManifest = {
+      ...base,
+      items: [{ ...base.items[0], thumbUrl: 'thumbs/Frame/a.abc1234.webp' }],
+    };
+
+    // Live tree payload: same sha for `Frame/a.png` (no thumbUrl — the GitHub
+    // tree knows nothing about build-time thumbnails) plus a brand-new asset.
+    const liveManifest: GalleryManifest = {
+      ...base,
+      source: { ...base.source, mode: 'github-api' },
+      items: [
+        { ...base.items[0], sizeBytes: 4_000_001 },
+        {
+          ...base.items[0],
+          id: 'frame-b-png-9999999',
+          name: 'b.png',
+          path: 'Frame/b.png',
+          sha: '9999999zzz',
+          sizeBytes: 1234,
+        },
+      ],
+    };
+
+    const treesResult: TreesFetchResult = {
+      kind: 'ok',
+      manifest: liveManifest,
+      etag: '"live-etag"',
+      remaining: 100,
+      resetAt: null,
+    };
+
+    const loader = createManifestLoader({
+      fetchImpl: (async () => jsonResponse(staticManifest)) as unknown as typeof fetch,
+      treesClient: {
+        fetchTree: async (): Promise<TreesFetchResult> => treesResult,
+      },
+    });
+
+    const staticResult = await loader.loadStatic();
+    assert.equal(staticResult.status, 'static');
+    assert.equal(staticResult.manifest.items[0].thumbUrl, 'thumbs/Frame/a.abc1234.webp');
+
+    const refreshed = await loader.refreshFromGitHub();
+    assert.equal(refreshed.status, 'fresh');
+
+    const a = refreshed.manifest.items.find((i) => i.path === 'Frame/a.png');
+    const b = refreshed.manifest.items.find((i) => i.path === 'Frame/b.png');
+    // sha match → thumbUrl carried over onto a NEW item object.
+    assert.equal(a?.thumbUrl, 'thumbs/Frame/a.abc1234.webp');
+    assert.equal(a?.sizeBytes, 4_000_001); // live values still win
+    // no matching sha in the previous snapshot → no thumbUrl invented.
+    assert.equal(b?.thumbUrl, undefined);
+
+    // The incoming live manifest must not have been mutated.
+    assert.equal(liveManifest.items[0].thumbUrl, undefined);
+    assert.equal(liveManifest.items[0].sizeBytes, 4_000_001);
+
+    // getCurrent() exposes the merged snapshot too.
+    assert.equal(loader.getCurrent()?.items[0].thumbUrl, 'thumbs/Frame/a.abc1234.webp');
   });
 });

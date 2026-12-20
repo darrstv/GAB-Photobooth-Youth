@@ -3,6 +3,13 @@ import type { OverlayAsset } from '../../contracts/manifest.ts';
 import { formatBytes, shortSha } from '../../contracts/manifest.ts';
 import { withCacheBust } from '../../services/github/urlBuilder.ts';
 
+// Evaluated once. Vite sets BASE_URL to './' in production and '/' in dev.
+const BASE = import.meta.env.BASE_URL || '/';
+function withBase(relativePath: string): string {
+  const base = BASE.endsWith('/') ? BASE : `${BASE}/`;
+  return `${base}${relativePath.replace(/^\/+/, '')}`;
+}
+
 export interface LightboxModalProps {
   assets: OverlayAsset[];
   index: number;
@@ -15,6 +22,19 @@ type BackgroundMode = 'dark' | 'light' | 'checker';
 interface CopyFeedback {
   kind: 'idle' | 'ok' | 'fail';
   id: number;
+}
+
+interface ViewState {
+  id: string;
+  fullLoaded: boolean;
+  thumbLoaded: boolean;
+  failed: boolean;
+  retry: number;
+  dimensions: { w: number; h: number } | null;
+}
+
+function freshView(id: string): ViewState {
+  return { id, fullLoaded: false, thumbLoaded: false, failed: false, retry: 0, dimensions: null };
 }
 
 const BG_OPTIONS: ReadonlyArray<{ value: BackgroundMode; label: string }> = [
@@ -31,14 +51,26 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
   const restoreRef = useRef<HTMLElement | null>(null);
 
   const [background, setBackground] = useState<BackgroundMode>('dark');
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(null);
+  const [view, setView] = useState<ViewState>(() => freshView(asset.id));
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback>({ kind: 'idle', id: 0 });
 
   const count = assets.length;
   const goPrev = () => onNavigate((index - 1 + count) % count);
   const goNext = () => onNavigate((index + 1) % count);
+
+  // The id guard makes stale per-asset flags read as defaults on the very first
+  // render after navigation, so a previous image never flashes before the reset.
+  const fresh = view.id === asset.id;
+  const fullLoaded = fresh && view.fullLoaded;
+  const thumbLoaded = fresh && view.thumbLoaded;
+  const failed = fresh && view.failed;
+  const retry = fresh ? view.retry : 0;
+  const dimensions = fresh ? view.dimensions : null;
+
+  const thumbSrc = asset.thumbUrl ? withBase(asset.thumbUrl) : null;
+  // withCacheBust only reads the first 8 chars, so the retry marker goes in front.
+  const fullSrc = withCacheBust(asset.rawUrl, retry === 0 ? asset.sha : `r${retry}-${asset.sha}`);
+  const showFallback = failed && !thumbLoaded;
 
   // Mount = open. Remember the trigger, lock scroll, move focus into the dialog.
   useEffect(() => {
@@ -83,13 +115,11 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
     return () => document.removeEventListener('keydown', handleKey);
   });
 
-  // Reset transient state whenever the displayed asset changes.
+  // Reset every per-asset flag when the displayed asset changes.
   useEffect(() => {
-    setFailed(false);
-    setRetry(0);
-    setDimensions(null);
+    setView(freshView(asset.id));
     setCopyFeedback({ kind: 'idle', id: 0 });
-  }, [index]);
+  }, [asset.id]);
 
   // Revert the copy label after ~1.8s. The id makes repeated copies restart the timer.
   useEffect(() => {
@@ -108,12 +138,15 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
   };
 
   const handleRetry = () => {
-    setFailed(false);
-    setRetry((n) => n + 1);
+    setView((prev) => ({
+      ...prev,
+      id: asset.id,
+      failed: false,
+      fullLoaded: false,
+      dimensions: null,
+      retry: (prev.id === asset.id ? prev.retry : 0) + 1,
+    }));
   };
-
-  // withCacheBust only reads the first 8 chars, so the retry marker goes in front.
-  const src = withCacheBust(asset.rawUrl, retry === 0 ? asset.sha : `r${retry}-${asset.sha}`);
 
   return (
     <div
@@ -148,7 +181,7 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
           <div className={`lightbox__stage lightbox__stage--${background}`}>
             <button type="button" className="lightbox__nav lightbox__nav--prev" onClick={goPrev} aria-label="Frame sebelumnya">‹</button>
 
-            {failed ? (
+            {showFallback ? (
               <div className="asset-fallback asset-fallback--lightbox">
                 <p className="asset-fallback__title">{asset.name}</p>
                 <p className="asset-fallback__msg">Gambar gagal dimuat.</p>
@@ -163,13 +196,45 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
                 </div>
               </div>
             ) : (
-              <img
-                className="lightbox__img"
-                src={src}
-                alt={asset.name}
-                onLoad={(event) => setDimensions({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-                onError={() => setFailed(true)}
-              />
+              <div className="lightbox__frame" key={asset.id}>
+                {!fullLoaded && !thumbLoaded && (
+                  <span className="lightbox__shimmer" aria-hidden="true" />
+                )}
+
+                {thumbSrc && (
+                  <img
+                    className="lightbox__layer lightbox__layer--thumb"
+                    src={thumbSrc}
+                    alt=""
+                    aria-hidden="true"
+                    onLoad={() => setView((prev) => ({ ...prev, id: asset.id, thumbLoaded: true }))}
+                    onError={() => setView((prev) => ({ ...prev, id: asset.id, thumbLoaded: false }))}
+                  />
+                )}
+
+                <img
+                  className={`lightbox__layer lightbox__layer--full${fullLoaded ? ' lightbox__layer--full-loaded' : ''}`}
+                  src={fullSrc}
+                  alt={asset.name}
+                  onLoad={(event) => {
+                    const w = event.currentTarget.naturalWidth;
+                    const h = event.currentTarget.naturalHeight;
+                    setView((prev) => ({ ...prev, id: asset.id, fullLoaded: true, dimensions: { w, h } }));
+                  }}
+                  onError={() => setView((prev) => ({ ...prev, id: asset.id, failed: true }))}
+                />
+
+                {thumbSrc && !fullLoaded && !failed && (
+                  <span className="lightbox__quality">Pratinjau</span>
+                )}
+              </div>
+            )}
+
+            {failed && thumbLoaded && (
+              <div className="lightbox__notice" role="status">
+                <span>Gambar penuh gagal dimuat. Pratinjau tetap ditampilkan.</span>
+                <a className="btn btn--ghost" href={asset.rawUrl} target="_blank" rel="noopener noreferrer">Buka Raw</a>
+              </div>
             )}
 
             <button type="button" className="lightbox__nav lightbox__nav--next" onClick={goNext} aria-label="Frame berikutnya">›</button>

@@ -13,6 +13,14 @@ export interface StorageLike {
   removeItem(k: string): void;
 }
 
+/**
+ * Why the current cooldown was armed. `lockout` means the API refused us
+ * (403/429) or the quota is nearly exhausted; `minimum` is the healthy
+ * throttling window after a good response. The client needs this to tell a
+ * real rate-limit block apart from an ordinary minimum cooldown.
+ */
+export type CooldownKind = 'lockout' | 'minimum';
+
 export interface RateLimitState {
   cooldownUntil: number;
   lastLiveFetchAt: number;
@@ -20,6 +28,7 @@ export interface RateLimitState {
   resetAt: number | null;
   etag: string | null;
   lastStatus: string | null;
+  cooldownKind: CooldownKind | null;
 }
 
 export interface RateLimitGuard {
@@ -115,6 +124,7 @@ interface PersistedShape {
   resetAt?: unknown;
   etag?: unknown;
   lastStatus?: unknown;
+  cooldownKind?: unknown;
   manifest?: unknown;
 }
 
@@ -128,6 +138,22 @@ function toNullableNumber(value: unknown): number | null {
 
 function toNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** Only the exact literals survive a round-trip; anything else is `null`. */
+function toCooldownKind(value: unknown): CooldownKind | null {
+  return value === 'lockout' || value === 'minimum' ? value : null;
+}
+
+/**
+ * True when the guard is in a real rate-limit lockout (as opposed to the
+ * healthy minimum cooldown). States persisted before `cooldownKind` existed
+ * have it `null`, so they fall back to the low-quota heuristic.
+ */
+export function isLockoutState(state: RateLimitState): boolean {
+  if (state.cooldownKind === 'lockout') return true;
+  if (state.cooldownKind === 'minimum') return false;
+  return state.remaining !== null && state.remaining <= LOW_QUOTA_THRESHOLD;
 }
 
 export function createRateLimitGuard(o?: {
@@ -164,6 +190,7 @@ export function createRateLimitGuard(o?: {
       resetAt: toNullableNumber(persisted.resetAt),
       etag: toNullableString(persisted.etag),
       lastStatus: toNullableString(persisted.lastStatus),
+      cooldownKind: toCooldownKind(persisted.cooldownKind),
     };
   }
 
@@ -234,12 +261,16 @@ export function createRateLimitGuard(o?: {
 
       if (limited) {
         state.cooldownUntil = input.resetAt ?? at + FALLBACK_COOLDOWN_MS;
+        state.cooldownKind = 'lockout';
       } else if (input.remaining !== null && input.remaining <= LOW_QUOTA_THRESHOLD) {
         state.cooldownUntil = input.resetAt ?? at + FALLBACK_COOLDOWN_MS;
+        state.cooldownKind = 'lockout';
       } else if (input.status >= 200 && input.status < 400) {
         // Healthy response: start the minimum cooldown window.
         state.cooldownUntil = at + MIN_COOLDOWN_MS;
+        state.cooldownKind = 'minimum';
       }
+      // Any other status (e.g. 500) arms no cooldown: leave `cooldownKind` as-is.
 
       writeState(state);
     },

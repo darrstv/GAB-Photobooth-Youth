@@ -7,6 +7,7 @@ import {
   createRateLimitGuard,
   createSafeStorage,
   FALLBACK_COOLDOWN_MS,
+  isLockoutState,
   LOW_QUOTA_THRESHOLD,
   MIN_COOLDOWN_MS,
   type StorageLike,
@@ -210,6 +211,24 @@ describe('rate limit guard', () => {
     storage.setItem('gab-photobooth:rate-limit:manifest', '{"version":1,"items":"nope"}');
     assert.equal(guard.getCachedManifest(), null);
   });
+
+  it('marks cooldownKind lockout vs minimum and classifies it via isLockoutState', () => {
+    const guard = createRateLimitGuard({ storage: memoryStorage(), now: () => T0 });
+
+    guard.noteResponse({ status: 403, remaining: 0, resetAt: null, now: T0 });
+    assert.equal(guard.getState().cooldownKind, 'lockout');
+    assert.equal(isLockoutState(guard.getState()), true);
+
+    guard.noteResponse({ status: 200, remaining: 4000, resetAt: null, now: T0 + 10 });
+    assert.equal(guard.getState().cooldownKind, 'minimum');
+    assert.equal(isLockoutState(guard.getState()), false);
+
+    // Back-compat: states persisted before `cooldownKind` existed (null) fall
+    // back to the low-quota heuristic.
+    const base = guard.getState();
+    assert.equal(isLockoutState({ ...base, cooldownKind: null, remaining: 0 }), true);
+    assert.equal(isLockoutState({ ...base, cooldownKind: null, remaining: 100 }), false);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -346,8 +365,61 @@ describe('treesClient', () => {
     if (second.kind !== 'not-modified') return;
     assert.equal(second.etag, '"etag-2"');
     assert.equal(second.remaining, 2999);
-    // 304 must not push the cooldown forward.
-    assert.equal(guard.getState().cooldownUntil, cooldownBefore);
+    // The previous cooldown had expired; a 304 (a healthy 3xx) re-arms the
+    // minimum cooldown so the next non-forced call does not hit the network.
+    assert.ok(cooldownBefore <= clock);
+    assert.equal(guard.getState().cooldownUntil, clock + MIN_COOLDOWN_MS);
+  });
+
+  it('after a 304, a non-forced fetchTree short-circuits without another fetch', async () => {
+    // Guard state left behind by an earlier session: an etag + a cached snapshot,
+    // with the cooldown from that fetch already expired.
+    let clock = T0 + MIN_COOLDOWN_MS + 1;
+    let callCount = 0;
+    const { client, guard } = makeClient({
+      now: () => clock,
+      respond: async () => {
+        callCount += 1;
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: '"etag-304"',
+            'X-RateLimit-Remaining': '2999',
+            'X-RateLimit-Reset': '1800003600',
+          },
+        });
+      },
+    });
+
+    guard.noteResponse({
+      status: 200,
+      etag: '"etag-304"',
+      remaining: 3000,
+      resetAt: T0 + 3_600_000,
+      now: T0,
+    });
+    guard.saveManifest(sampleManifest(), '"etag-304"', T0);
+    assert.equal(guard.canFetchLive(clock).allowed, true); // gate is open
+
+    const first = await client.fetchTree();
+    assert.equal(first.kind, 'not-modified'); // the single network call
+    assert.equal(callCount, 1);
+
+    // The 304 armed the cooldown: `cooldownUntil > now`.
+    const nowAfter304 = clock;
+    assert.ok(guard.getState().cooldownUntil > nowAfter304);
+    assert.equal(guard.getState().cooldownUntil, clock + MIN_COOLDOWN_MS);
+
+    // Second, non-forced call: gated, but we already hold a valid snapshot,
+    // so it must answer "not-modified" WITHOUT calling fetch again.
+    const second = await client.fetchTree();
+    assert.equal(second.kind, 'not-modified');
+    assert.equal(callCount, 1);
+    if (second.kind === 'not-modified') {
+      assert.equal(second.etag, '"etag-304"');
+      assert.equal(second.remaining, 2999);
+      assert.equal(second.resetAt, 1_800_003_600_000);
+    }
   });
 
   it('reports rate-limited for 403 and then blocks subsequent calls', async () => {
@@ -440,5 +512,81 @@ describe('treesClient', () => {
     const forced = await client.fetchTree({ force: true });
     assert.equal(forced.kind, 'ok');
     assert.equal(ifNoneMatchSeen, null); // force => no conditional request
+  });
+
+  it('returns rate-limited (with the cached snapshot) when a lockout is active', async () => {
+    let clock = T0;
+    let calls = 0;
+    const storage = memoryStorage();
+    const { client, guard } = makeClient({
+      now: () => clock,
+      storage,
+      respond: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse(TREE_PAYLOAD, {
+            status: 200,
+            etag: '"lockout-etag"',
+            headers: { 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': '1800003600' },
+          });
+        }
+        return new Response('{"message":"rate limited"}', {
+          status: 403,
+          headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1800000123' },
+        });
+      },
+    });
+
+    // 1) A healthy 200 caches the manifest + etag (minimum cooldown armed).
+    const first = await client.fetchTree();
+    assert.equal(first.kind, 'ok');
+    assert.equal(calls, 1);
+    const cachedCount = guard.getCachedManifest()?.items.length;
+    assert.equal(cachedCount, 2);
+
+    // 2) A forced 403 arms the lockout while the snapshot is still held.
+    const forced = await client.fetchTree({ force: true });
+    assert.equal(forced.kind, 'rate-limited');
+    assert.equal(calls, 2);
+    assert.equal(guard.getState().cooldownKind, 'lockout');
+
+    // 3) The next non-forced call is gated: it must surface as rate-limited
+    //    (not not-modified) while still carrying the cached snapshot, and it
+    //    must NOT touch the network.
+    const gated = await client.fetchTree();
+    assert.equal(gated.kind, 'rate-limited');
+    assert.equal(calls, 2);
+    if (gated.kind !== 'rate-limited') return;
+    assert.ok(guard.getCachedManifest() !== null);
+    assert.equal(guard.getCachedManifest()?.items.length, cachedCount);
+    assert.ok(gated.manifest != null);
+    assert.equal(gated.manifest?.items.length, cachedCount);
+  });
+
+  it('reports not-modified (not rate-limited) for a gated call inside the minimum cooldown', async () => {
+    let clock = T0;
+    let calls = 0;
+    const { client, guard } = makeClient({
+      now: () => clock,
+      respond: async () => {
+        calls += 1;
+        return jsonResponse(TREE_PAYLOAD, {
+          status: 200,
+          etag: '"min-etag"',
+          headers: { 'X-RateLimit-Remaining': '4999' },
+        });
+      },
+    });
+
+    const first = await client.fetchTree();
+    assert.equal(first.kind, 'ok');
+    assert.equal(calls, 1);
+    assert.equal(guard.getState().cooldownKind, 'minimum');
+
+    // Still inside the minimum cooldown: a gated call with a snapshot answers
+    // not-modified and never reaches the network.
+    const gated = await client.fetchTree();
+    assert.equal(gated.kind, 'not-modified');
+    assert.equal(calls, 1);
   });
 });

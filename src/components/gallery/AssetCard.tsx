@@ -1,7 +1,20 @@
 import { useState } from 'react';
 import type { OverlayAsset } from '../../contracts/manifest.ts';
 import { formatBytes } from '../../contracts/manifest.ts';
+import {
+  imageStageOnRetry,
+  initialImageStage,
+  nextImageStageOnError,
+  type ImageStage,
+} from './imageFallback.ts';
 import { withCacheBust } from '../../services/github/urlBuilder.ts';
+
+// Evaluated once. Vite sets BASE_URL to './' in production and '/' in dev.
+const BASE = import.meta.env.BASE_URL || '/';
+function withBase(relativePath: string): string {
+  const base = BASE.endsWith('/') ? BASE : `${BASE}/`;
+  return `${base}${relativePath.replace(/^\/+/, '')}`;
+}
 
 export interface AssetCardProps {
   asset: OverlayAsset;
@@ -9,24 +22,27 @@ export interface AssetCardProps {
 }
 
 export function AssetCard({ asset, onOpen }: AssetCardProps) {
-  const [retry, setRetry] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const hasThumb = asset.thumbUrl !== undefined;
+  const [stage, setStage] = useState<ImageStage>(() => initialImageStage(hasThumb));
+  const [attempt, setAttempt] = useState(0);
 
-  // First paint follows the frozen src rule; retries force a fresh cache-busted URL.
+  // First paint uses the small local thumbnail when available. A failed thumbnail
+  // escalates to the full raw image on the first retry; later retries keep hitting
+  // the full source with a fresh cache-bust marker.
   // withCacheBust only reads the first 8 chars, so the retry marker goes in front.
-  const src = retry === 0 && asset.thumbUrl
-    ? asset.thumbUrl
-    : withCacheBust(asset.rawUrl, retry === 0 ? asset.sha : `r${retry}-${asset.sha}`);
+  const src = stage === 'thumb' && asset.thumbUrl
+    ? withBase(asset.thumbUrl)
+    : withCacheBust(asset.rawUrl, attempt === 0 ? asset.sha : `r${attempt}-${asset.sha}`);
 
   const handleRetry = () => {
-    setFailed(false);
-    setRetry((n) => n + 1);
+    setStage(imageStageOnRetry({ hasThumb }));
+    setAttempt((n) => n + 1);
   };
 
   return (
     <article className="asset-card">
       <div className="asset-card__media">
-        {failed ? (
+        {stage === 'failed' ? (
           <div className="asset-fallback">
             <p className="asset-fallback__title">{asset.name}</p>
             <p className="asset-fallback__msg">Gambar gagal dimuat.</p>
@@ -50,12 +66,14 @@ export function AssetCard({ asset, onOpen }: AssetCardProps) {
               height={1920}
               loading="lazy"
               decoding="async"
-              onError={() => setFailed(true)}
+              onError={() =>
+                setStage(nextImageStageOnError({ stage, hasThumb, isSuspectLfs: asset.isSuspectLfs }))
+              }
             />
           </button>
         )}
 
-        {!failed && (
+        {stage !== 'failed' && (
           <div className="asset-card__badges">
             {asset.sizeBytes > 8_388_608 && (
               <span className="badge badge--size" title={`${formatBytes(asset.sizeBytes)} — ukuran besar`}>Besar</span>

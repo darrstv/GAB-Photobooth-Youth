@@ -10,7 +10,7 @@ import {
 } from '../../contracts/manifest.ts';
 import { buildRawUrl, GITHUB_TREE_URL } from './urlBuilder.ts';
 import type { RateLimitGuard } from './rateLimitGuard.ts';
-import { createRateLimitGuard } from './rateLimitGuard.ts';
+import { createRateLimitGuard, isLockoutState } from './rateLimitGuard.ts';
 
 export type TreesFetchResult =
   | {
@@ -21,7 +21,14 @@ export type TreesFetchResult =
       resetAt: number | null;
     }
   | { kind: 'not-modified'; etag: string | null; remaining: number | null; resetAt: number | null }
-  | { kind: 'rate-limited'; message: string; remaining: number | null; resetAt: number | null }
+  | {
+      kind: 'rate-limited';
+      message: string;
+      remaining: number | null;
+      resetAt: number | null;
+      /** Snapshot held by the guard, so the UI can keep rendering. */
+      manifest?: GalleryManifest | null;
+    }
   | { kind: 'error'; message: string; status?: number };
 
 interface TreeEntry {
@@ -138,6 +145,18 @@ export function createTreesClient(o: {
       const gate = guard.canFetchLive(now(), force);
       if (!gate.allowed) {
         const state = guard.getState();
+        // A real lockout (403/429 or near-exhausted quota) must surface as
+        // `rate-limited` even when we hold a snapshot. Inside an ordinary
+        // minimum cooldown, "nothing to fetch" is the honest answer instead.
+        const lockout = isLockoutState(state) || gate.reason === 'low-quota';
+        if (!lockout && (state.etag !== null || guard.getCachedManifest() !== null)) {
+          return {
+            kind: 'not-modified',
+            etag: state.etag,
+            remaining: state.remaining,
+            resetAt: state.resetAt,
+          };
+        }
         const reason =
           gate.reason === 'cooldown'
             ? `Cooldown active until ${new Date(gate.until ?? state.cooldownUntil).toISOString()}`
@@ -147,6 +166,7 @@ export function createTreesClient(o: {
           message: reason,
           remaining: state.remaining,
           resetAt: state.resetAt,
+          manifest: guard.getCachedManifest(),
         };
       }
 
@@ -169,7 +189,15 @@ export function createTreesClient(o: {
       const responseEtag = response.headers.get('ETag');
 
       if (response.status === 304) {
-        // Not modified: no quota consumed, cooldown untouched.
+        // Not modified: no quota consumed, but the guard must still learn that
+        // the endpoint answered (304 is 3xx → healthy → minimum cooldown), so
+        // the next non-forced call is throttled instead of hitting the network.
+        guard.noteResponse({
+          status: 304,
+          remaining: read.remaining,
+          resetAt: read.resetAt,
+          now: now(),
+        });
         return {
           kind: 'not-modified',
           etag: responseEtag ?? etag,
@@ -194,6 +222,7 @@ export function createTreesClient(o: {
               : `GitHub API refused the request (403): ${state.lastStatus ?? 'forbidden'}`,
           remaining: state.remaining,
           resetAt: state.resetAt,
+          manifest: guard.getCachedManifest(),
         };
       }
 

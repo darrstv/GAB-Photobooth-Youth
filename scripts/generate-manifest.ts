@@ -5,7 +5,7 @@
 // Run with: node scripts/generate-manifest.ts   (Node 22 native TS type stripping)
 
 import { execSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,6 +24,9 @@ import { buildRawUrl, GITHUB_BRANCH, GITHUB_OWNER, GITHUB_REPO } from '../src/se
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const OUTPUT_PATH = join(ROOT, 'public', 'manifest.json');
+const THUMBS_DIR = join(ROOT, 'public', 'thumbs', 'Frame');
+// Relative (no leading slash) so it works under any deploy base / `base: './'`.
+const THUMB_URL_PREFIX = 'thumbs/Frame';
 
 const LFS_HEADER_BYTES = 64;
 
@@ -50,6 +53,43 @@ function isLfsPointerFile(filePath: string, sizeBytes: number): boolean {
 interface TrackedLine {
   sha: string;
   path: string;
+}
+
+/**
+ * `generatedAt` fallback chain:
+ *   1. `MANIFEST_GENERATED_AT` env var (deterministic / CI override)
+ *   2. last commit date touching `Frame/` via `git log -1 --format=%cI -- Frame/`
+ *   3. current time (only when git is unavailable — never throws)
+ */
+function resolveGeneratedAt(): string {
+  const fromEnv = process.env.MANIFEST_GENERATED_AT;
+  if (fromEnv !== undefined && fromEnv.trim().length > 0) return fromEnv;
+  try {
+    const stdout = execSync('git log -1 --format=%cI -- Frame/', {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const value = stdout.trim();
+    if (value.length > 0) return value;
+  } catch {
+    /* git missing / not a repo / no commits: fall through */
+  }
+  return new Date().toISOString();
+}
+
+/**
+ * `thumbUrl` for a tracked asset, or `undefined` when the thumbnail has not
+ * been generated yet (`scripts/generate-thumbs.ts`). Always relative:
+ * `thumbs/Frame/<stem>.<sha7>.webp`.
+ */
+function thumbUrlFor(path: string, sha: string): string | undefined {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const target = join(THUMBS_DIR, `${stem}.${sha.slice(0, 7)}.webp`);
+  if (!existsSync(target)) return undefined;
+  return `${THUMB_URL_PREFIX}/${stem}.${sha.slice(0, 7)}.webp`;
 }
 
 function listTrackedImages(): TrackedLine[] {
@@ -87,7 +127,7 @@ function listTrackedImages(): TrackedLine[] {
 }
 
 function buildManifest(): GalleryManifest {
-  const generatedAt = process.env.MANIFEST_GENERATED_AT ?? new Date().toISOString();
+  const generatedAt = resolveGeneratedAt();
   const tracked = listTrackedImages();
   const items: OverlayAsset[] = [];
 
@@ -99,6 +139,7 @@ function buildManifest(): GalleryManifest {
     const folder = segments.length > 1 ? segments[segments.length - 2] : '';
     const dot = name.lastIndexOf('.');
     const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+    const thumbUrl = thumbUrlFor(entry.path, entry.sha);
 
     items.push({
       id: assetId(folder, name, entry.sha),
@@ -114,6 +155,8 @@ function buildManifest(): GalleryManifest {
         branch: GITHUB_BRANCH,
         path: entry.path,
       }),
+      // Omitted entirely when the thumbnail has not been generated yet.
+      ...(thumbUrl !== undefined ? { thumbUrl } : {}),
       tags: [],
       isSuspectLfs: isLfsPointerFile(absPath, sizeBytes),
     });

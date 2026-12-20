@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { useEffect, useMemo, useState } from 'react';
 import type { GalleryManifest, OverlayAsset } from './contracts/manifest.ts';
 import type { ManifestStatus } from './services/github/manifestLoader.ts';
@@ -8,6 +9,13 @@ import { LightboxModal } from './components/lightbox/LightboxModal.tsx';
 
 const PAGE_SIZE = 12;
 
+// Evaluated once. Vite sets BASE_URL to './' in production and '/' in dev.
+const BASE = import.meta.env.BASE_URL || '/';
+function withBase(relativePath: string): string {
+  const base = BASE.endsWith('/') ? BASE : `${BASE}/`;
+  return `${base}${relativePath.replace(/^\/+/, '')}`;
+}
+
 function matchesFilter(asset: OverlayAsset, query: string, folder: string): boolean {
   if (folder !== 'all' && asset.folder !== folder) return false;
   const needle = query.trim().toLowerCase();
@@ -17,7 +25,7 @@ function matchesFilter(asset: OverlayAsset, query: string, folder: string): bool
 
 export default function App() {
   // Created once — never on every render.
-  const [loader] = useState(() => createManifestLoader());
+  const [loader] = useState(() => createManifestLoader({ manifestUrl: withBase('manifest.json') }));
 
   const [manifest, setManifest] = useState<GalleryManifest | null>(null);
   const [status, setStatus] = useState<ManifestStatus>('static');

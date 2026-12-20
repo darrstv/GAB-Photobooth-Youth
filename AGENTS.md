@@ -7,8 +7,11 @@ Local repository rules. Read this before touching any file.
 - `Frame/` — 49 PNG overlays, 1080x1920. **READ-ONLY.**
 - `Raw/` — 137 source JPGs, 6240x4160. **READ-ONLY.**
 - `public/manifest.json` — generated artifact (committed, regenerable).
+- `public/thumbs/Frame/` — generated thumbnails (`<stem>.<sha7>.webp`), owned by
+  `scripts/generate-thumbs.ts`. **Never** create `Frame/thumbs/`: thumbnails live ONLY
+  under `public/thumbs/Frame/`, and `Frame/` stays untouched.
 - `src/` — application code.
-- `scripts/` — zero-dependency build helpers.
+- `scripts/` — build helpers (zero dependencies except `sharp`).
 - `tests/` — `node:test` suites.
 
 **Never** modify, move, rename, copy, delete or `git add` anything under `Frame/` or `Raw/`.
@@ -28,10 +31,14 @@ Cross-layer imports flow one way: `components → services → contracts`. Never
 ## Dependencies
 
 - `dependencies`: `react`, `react-dom` **only**.
-- `devDependencies`: `vite`, `@vitejs/plugin-react`, `typescript`, `@types/react`,
-  `@types/react-dom` **only**.
+- `devDependencies`: `vite` (**>= 7.3.8**, stay on the v7 line — no Vite 8),
+  `@vitejs/plugin-react` (^4.7.0), `typescript`, `@types/react`,
+  `@types/react-dom`, `sharp` **only**.
+- `sharp` is a devDependency and may be imported **only** from `scripts/`
+  (currently `scripts/generate-thumbs.ts`). **Never** import `sharp` from `src/` —
+  it must never reach the browser bundle.
 - No `@types/node`, no testing libraries, no CSS frameworks. Tests use `node:test` +
-  `node:assert/strict`. Scripts use Node built-ins.
+  `node:assert/strict`. Scripts use Node built-ins + `sharp`.
 
 ## Node 22 native TypeScript constraints
 
@@ -64,12 +71,16 @@ handled by `src/services/github/rateLimitGuard.ts`.
 
 ```bash
 npm install
+npm run generate:thumbs     # regenerates public/thumbs/Frame/*.webp (idempotent, prunes orphans)
 npm run generate:manifest   # regenerates public/manifest.json from git-tracked Frame/ files
 npm test                    # node --test "tests/*.test.ts"
 npm run typecheck           # tsc --noEmit (covers src/ only; scripts/ and tests/ are excluded
                             #  deliberately because @types/node is not permitted)
 npm run build               # vite build
 ```
+
+Run `generate:thumbs` **before** `generate:manifest`: the manifest only gains a `thumbUrl`
+when the matching `public/thumbs/Frame/<stem>.<sha7>.webp` already exists.
 
 `npm test` uses the `tests/*.test.ts` glob because Node 22 rejects a bare directory as a
 positional `--test` argument (`MODULE_NOT_FOUND`); the glob is expanded by Node itself and
@@ -84,4 +95,13 @@ so the Node-22 constraints above apply to them too.
 
 - `public/manifest.json` is deterministic for a fixed `MANIFEST_GENERATED_AT`:
   `MANIFEST_GENERATED_AT=2026-01-01T00:00:00.000Z npm run generate:manifest` reproduces the
-  same bytes.
+  same bytes. Without the variable it is still byte-stable because `generatedAt` falls back
+  to the last commit date of `Frame/`, then (only if git is unavailable) to
+  `new Date().toISOString()` — the chain is:
+  `process.env.MANIFEST_GENERATED_AT` → `git log -1 --format=%cI -- Frame/` → current time.
+  The git step never throws; it falls through on failure.
+- Every manifest item carries a **relative** `thumbUrl` (`thumbs/Frame/<stem>.<sha7>.webp`,
+  no leading slash) whenever that thumbnail exists; the property is omitted otherwise.
+  `scripts/generate-thumbs.ts` is idempotent (an existing non-empty `.webp` is never
+  re-encoded, so a second run reports `encoded 0`) and deletes orphaned `.webp` files.
+- `vite.config.ts` sets `base: './'` so the built app works from any deploy path.
