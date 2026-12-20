@@ -9,9 +9,22 @@ export interface GalleryGridProps {
   visibleCount: number;
   onShowMore: () => void;
   onOpen: (index: number) => void;
+  selectionMode: boolean;
+  selectedIds: ReadonlySet<string>;
+  onToggleSelect: (asset: OverlayAsset) => void;
 }
 
-export function GalleryGrid({ assets, activeFolder, totalCount, visibleCount, onShowMore, onOpen }: GalleryGridProps) {
+export function GalleryGrid({
+  assets,
+  activeFolder,
+  totalCount,
+  visibleCount,
+  onShowMore,
+  onOpen,
+  selectionMode,
+  selectedIds,
+  onToggleSelect,
+}: GalleryGridProps) {
   const visible = assets.slice(0, visibleCount);
   const remaining = assets.length - visibleCount;
 
@@ -19,7 +32,14 @@ export function GalleryGrid({ assets, activeFolder, totalCount, visibleCount, on
     <section className="gallery" aria-label="Galeri frame">
       <div className={`gallery__grid ${aspectClassForFolder(activeFolder)}`}>
         {visible.map((asset, index) => (
-          <AssetCard key={asset.id} asset={asset} onOpen={() => onOpen(index)} />
+          <AssetCard
+            key={asset.id}
+            asset={asset}
+            onOpen={() => onOpen(index)}
+            selectionMode={selectionMode}
+            selected={selectedIds.has(asset.id)}
+            onToggleSelect={() => onToggleSelect(asset)}
+          />
         ))}
       </div>
 

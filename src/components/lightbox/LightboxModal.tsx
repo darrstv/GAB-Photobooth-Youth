@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { OverlayAsset } from '../../contracts/manifest.ts';
 import { formatBytes, shortSha } from '../../contracts/manifest.ts';
 import { withCacheBust } from '../../services/github/urlBuilder.ts';
+import { downloadSingleAsset } from '../../services/download/assetDownloader.ts';
 import { requiresOptInFullRes, lightboxFrameAspectClass } from './lightboxPolicy.ts';
 
 // Evaluated once. Vite sets BASE_URL to './' in production and '/' in dev.
@@ -23,6 +24,13 @@ type BackgroundMode = 'dark' | 'light' | 'checker';
 interface CopyFeedback {
   kind: 'idle' | 'ok' | 'fail';
   id: number;
+}
+
+type DownloadState = 'idle' | 'running' | 'done' | 'error' | 'aborted';
+
+interface DownloadFeedback {
+  state: DownloadState;
+  message: string | null;
 }
 
 interface ViewState {
@@ -64,6 +72,13 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
   const [background, setBackground] = useState<BackgroundMode>('dark');
   const [view, setView] = useState<ViewState>(() => freshView(asset.id));
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback>({ kind: 'idle', id: 0 });
+  const [download, setDownload] = useState<DownloadFeedback>({ state: 'idle', message: null });
+
+  // One in-flight download at a time. The token invalidates late resolutions so
+  // a promise from a previous asset (or a closed modal) can never write state.
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const downloadTokenRef = useRef(0);
+  const downloadTimerRef = useRef<number | null>(null);
 
   const count = assets.length;
   const goPrev = () => onNavigate((index - 1 + count) % count);
@@ -91,6 +106,7 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
   const showFallback = failed && !thumbLoaded;
 
   // Mount = open. Remember the trigger, lock scroll, move focus into the dialog.
+  // Closing (unmount) also cancels any download still in flight.
   useEffect(() => {
     restoreRef.current = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
@@ -99,6 +115,13 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
     return () => {
       document.body.style.overflow = previousOverflow;
       restoreRef.current?.focus();
+      downloadTokenRef.current += 1;
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+        downloadTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -133,10 +156,19 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
     return () => document.removeEventListener('keydown', handleKey);
   });
 
-  // Reset every per-asset flag when the displayed asset changes.
+  // Reset every per-asset flag when the displayed asset changes. Arrow navigation
+  // lands here too, so it aborts the previous asset's download automatically.
   useEffect(() => {
+    downloadTokenRef.current += 1;
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    if (downloadTimerRef.current !== null) {
+      window.clearTimeout(downloadTimerRef.current);
+      downloadTimerRef.current = null;
+    }
     setView(freshView(asset.id));
     setCopyFeedback({ kind: 'idle', id: 0 });
+    setDownload({ state: 'idle', message: null });
   }, [asset.id]);
 
   // Revert the copy label after ~1.8s. The id makes repeated copies restart the timer.
@@ -153,6 +185,48 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
     } catch {
       setCopyFeedback({ kind: 'fail', id: Date.now() });
     }
+  };
+
+  const handleDownload = async () => {
+    if (download.state === 'running') return;
+
+    const token = downloadTokenRef.current + 1;
+    downloadTokenRef.current = token;
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    if (downloadTimerRef.current !== null) {
+      window.clearTimeout(downloadTimerRef.current);
+      downloadTimerRef.current = null;
+    }
+    setDownload({ state: 'running', message: null });
+
+    const result = await downloadSingleAsset(asset, { signal: controller.signal });
+
+    // Asset changed, modal closed, or a newer download started: drop this result.
+    if (downloadTokenRef.current !== token) return;
+    downloadAbortRef.current = null;
+
+    if (result.ok) {
+      setDownload({ state: 'done', message: null });
+      downloadTimerRef.current = window.setTimeout(() => {
+        if (downloadTokenRef.current === token) setDownload({ state: 'idle', message: null });
+        downloadTimerRef.current = null;
+      }, 1800);
+    } else if (result.reason === 'aborted') {
+      // Cancelling is a normal outcome — no error message, just idle again.
+      setDownload({ state: 'idle', message: null });
+    } else {
+      setDownload({ state: 'error', message: result.message });
+    }
+  };
+
+  const handleCancelDownload = () => {
+    // Invalidate this token immediately so the aborted promise's resolution is
+    // ignored; the UI returns to idle without waiting for the fetch to settle.
+    downloadTokenRef.current += 1;
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    setDownload({ state: 'idle', message: null });
   };
 
   const handleRetry = () => {
@@ -179,6 +253,13 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
       retry: 0,
     }));
   };
+
+  const downloadLabel =
+    download.state === 'running'
+      ? 'Mengunduh…'
+      : download.state === 'done'
+        ? 'Tersimpan!'
+        : `Unduh (${formatBytes(asset.sizeBytes)})`;
 
   return (
     <div
@@ -310,10 +391,34 @@ export function LightboxModal({ assets, index, onClose, onNavigate }: LightboxMo
             </dl>
 
             <div className="lightbox__actions">
-              <button type="button" className="btn btn--primary" onClick={handleCopy}>
+              <div className="lightbox__download-row">
+                <button
+                  type="button"
+                  className="btn btn--primary lightbox__download-btn"
+                  onClick={handleDownload}
+                  disabled={download.state === 'running'}
+                >
+                  {downloadLabel}
+                </button>
+                {download.state === 'running' && (
+                  <button
+                    type="button"
+                    className="btn btn--ghost lightbox__cancel-btn"
+                    onClick={handleCancelDownload}
+                  >
+                    Batal
+                  </button>
+                )}
+              </div>
+              <button type="button" className="btn btn--ghost" onClick={handleCopy}>
                 {copyFeedback.kind === 'ok' ? 'Tersalin!' : 'Salin Raw URL'}
               </button>
               <a className="btn btn--ghost" href={asset.rawUrl} target="_blank" rel="noopener noreferrer">Buka Asli</a>
+              {download.state === 'error' && download.message !== null && (
+                <p className="lightbox__download-note" role="alert">
+                  Unduhan gagal: {download.message}. Coba lagi atau gunakan "Buka Asli".
+                </p>
+              )}
               {copyFeedback.kind === 'fail' && (
                 <p className="lightbox__copy-note" role="status">
                   Gagal menyalin. Gunakan tautan Buka Asli untuk menyalin manual.

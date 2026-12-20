@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { MouseEvent } from 'react';
 import type { OverlayAsset } from '../../contracts/manifest.ts';
 import { formatBytes, LARGE_FILE_BYTES } from '../../contracts/manifest.ts';
 import {
@@ -20,9 +21,12 @@ function withBase(relativePath: string): string {
 export interface AssetCardProps {
   asset: OverlayAsset;
   onOpen: () => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
 }
 
-export function AssetCard({ asset, onOpen }: AssetCardProps) {
+export function AssetCard({ asset, onOpen, selectionMode, selected, onToggleSelect }: AssetCardProps) {
   const hasThumb = asset.thumbUrl !== undefined;
   const { width, height } = cardDimensionsForFolder(asset.folder);
   const [stage, setStage] = useState<ImageStage>(() => initialImageStage(hasThumb));
@@ -41,8 +45,23 @@ export function AssetCard({ asset, onOpen }: AssetCardProps) {
     setAttempt((n) => n + 1);
   };
 
+  // In selection mode the media button toggles the selection instead of opening
+  // the lightbox. The card itself is a mouse convenience; the button remains the
+  // keyboard-reachable control.
+  const handleMediaClick = () => {
+    if (selectionMode) onToggleSelect();
+    else onOpen();
+  };
+
+  const stopIfSelecting = (event: MouseEvent) => {
+    if (selectionMode) event.stopPropagation();
+  };
+
   return (
-    <article className="asset-card">
+    <article
+      className={`asset-card${selectionMode && selected ? ' asset-card--selected' : ''}`}
+      onClick={selectionMode ? onToggleSelect : undefined}
+    >
       <div className="asset-card__media">
         {stage === 'failed' ? (
           <div className="asset-fallback">
@@ -54,12 +73,45 @@ export function AssetCard({ asset, onOpen }: AssetCardProps) {
               </p>
             )}
             <div className="asset-fallback__actions">
-              <button type="button" className="btn btn--ghost" onClick={handleRetry}>Coba Lagi</button>
-              <a className="btn btn--ghost" href={asset.rawUrl} target="_blank" rel="noopener noreferrer">Buka Raw</a>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={(event) => {
+                  stopIfSelecting(event);
+                  handleRetry();
+                }}
+              >
+                Coba Lagi
+              </button>
+              <a
+                className="btn btn--ghost"
+                href={asset.rawUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={stopIfSelecting}
+              >
+                Buka Raw
+              </a>
             </div>
           </div>
         ) : (
-          <button type="button" className="asset-card__open" onClick={onOpen} aria-label={`Buka ${asset.name}`}>
+          <button
+            type="button"
+            className="asset-card__open"
+            onClick={(event) => {
+              // The card-level handler would otherwise toggle twice.
+              if (selectionMode) event.stopPropagation();
+              handleMediaClick();
+            }}
+            aria-pressed={selectionMode ? selected : undefined}
+            aria-label={
+              selectionMode
+                ? selected
+                  ? `Batalkan pilihan ${asset.name}`
+                  : `Pilih ${asset.name}`
+                : `Buka ${asset.name}`
+            }
+          >
             <img
               className="asset-card__img"
               src={src}
@@ -73,6 +125,15 @@ export function AssetCard({ asset, onOpen }: AssetCardProps) {
               }
             />
           </button>
+        )}
+
+        {selectionMode && (
+          <span
+            className={`asset-card__check${selected ? ' asset-card__check--on' : ''}`}
+            aria-hidden="true"
+          >
+            {selected ? '✓' : ''}
+          </span>
         )}
 
         {stage !== 'failed' && (

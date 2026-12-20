@@ -35,6 +35,9 @@ export interface GalleryToolbarProps {
   filteredCount: number;
   onRefresh: () => void;
   isRefreshing: boolean;
+  selectionMode: boolean;
+  onToggleSelectionMode: () => void;
+  selectedCount: number;
 }
 
 export function GalleryToolbar({
@@ -48,6 +51,9 @@ export function GalleryToolbar({
   filteredCount,
   onRefresh,
   isRefreshing,
+  selectionMode,
+  onToggleSelectionMode,
+  selectedCount,
 }: GalleryToolbarProps) {
   const meta = STATUS_META[status];
 
@@ -88,6 +94,16 @@ export function GalleryToolbar({
           ) : (
             'Cek Update GitHub'
           )}
+        </button>
+
+        <button
+          type="button"
+          className={`btn btn--select${selectionMode ? ' btn--selecting' : ''}`}
+          aria-pressed={selectionMode}
+          onClick={onToggleSelectionMode}
+        >
+          {selectionMode ? 'Selesai Memilih' : 'Pilih'}
+          {selectedCount > 0 && <span className="btn__badge">{selectedCount}</span>}
         </button>
       </div>
 

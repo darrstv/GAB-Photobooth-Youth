@@ -27,10 +27,16 @@ into `.git/objects`, never introduce Git LFS.
 | Layer | Path | Owns | Must never contain |
 |---|---|---|---|
 | Contracts | `src/contracts/` | schema, types, pure parsers/validators | network calls, cache, DOM |
-| Services | `src/services/github/` | fetch, cache, rate-limit, GitHub URL building | React/JSX, DOM reads |
-| Components | `src/components/` | UI only | `api.github.com`, rate-limit header reads |
+| Services | `src/services/github/`, `src/services/download/` | fetch, cache, rate-limit, GitHub URL building, blob download + sequential queue | React/JSX, DOM reads (download triggers DOM lazily inside its default deps only) |
+| Components | `src/components/` | UI only | `api.github.com`, rate-limit header reads, `fetch(`, `URL.createObjectURL`, `URL.revokeObjectURL` |
 
 Cross-layer imports flow one way: `components → services → contracts`. Never the reverse.
+
+`src/services/download/assetDownloader.ts` owns every download side effect: URL validation
+(`https:` + `raw.githubusercontent.com`), filename sanitisation, `fetch` → `Blob` →
+object URL → `<a download>` trigger → deferred `revokeObjectURL`, `AbortSignal` handling, and
+the sequential (never parallel, never ZIP) batch queue capped at `MAX_BATCH_DOWNLOAD = 20`.
+Components call it and render its state; they never touch blob URLs or `fetch` directly.
 
 ## Dependencies
 
@@ -116,6 +122,10 @@ so the Node-22 constraints above apply to them too.
 - `Raw/` files above `LARGE_FILE_BYTES` (8 MiB) are **opt-in** in the lightbox: the modal
   shows the thumbnail only and requires an explicit "Muat Resolusi Penuh" click before
   requesting `rawUrl`. `Frame/` items keep automatic progressive preview.
+- Single and multi-file download are direct, sequential blob downloads — **no ZIP, no backend**.
+  The lightbox has a per-file `Unduh (X MB)` action with cancel; the gallery has a selection
+  mode (`Pilih Banyak`) capped at 20 items whose queue runs one file at a time with a short
+  delay, keeps only failed items selected afterwards, and offers `Coba Ulang`.
 - The CI guard (`deploy-pages.yml`) validates `dist/` dynamically against `dist/manifest.json`
   (no source `.png/.jpg/.jpeg`, `items.length > 0`, every `thumbUrl` file exists in `dist/`).
 - `vite.config.ts` sets `base: './'` so the built app works from any deploy path.
